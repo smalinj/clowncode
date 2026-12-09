@@ -41,7 +41,7 @@ python telecharger_accords.py
 | `--liste` | affiche les liens trouvés, sans rien télécharger (à faire en premier) |
 | `-o DOSSIER` | dossier de destination (par défaut `Accords_SUPPER`) |
 
-## Application Android (APK)
+## Application Android SupperAccord (APK)
 
 Le dossier `android/` contient une application qui fait le même travail dans un
 navigateur intégré :
@@ -57,7 +57,13 @@ navigateur intégré :
   **…/LAS**, avec un rapport CSV. Les accords déjà récupérés sont sautés aux
   lancements suivants (bouton « Tout refaire » pour repartir de zéro).
 
-**Installation :** sur le dépôt GitHub, ouvre *Releases → accords-apk*, télécharge
-`AccordsSUPPER.apk` sur le téléphone, puis ouvre-le. Autorise l'installation
+**Installation :** sur le dépôt GitHub, ouvre *Releases → supperaccord*, télécharge
+`SupperAccord.apk` sur le téléphone, puis ouvre-le. Autorise l'installation
 d'applications inconnues si Android le demande. L'APK est recompilé
 automatiquement (GitHub Actions) à chaque modification du dossier `android/`.
+
+**Signature :** l'APK est signé avec la clé SupperAccord, si les secrets
+`SIGNING_KEYSTORE_B64` et `SIGNING_PASSWORD` sont définis dans
+*Settings → Secrets and variables → Actions*. Sans ces secrets, il est signé
+avec une clé de debug temporaire. Garde une copie de la clé : sans elle, les
+mises à jour devront être installées après désinstallation de l'application.

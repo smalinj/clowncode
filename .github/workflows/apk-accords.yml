@@ -1,4 +1,4 @@
-name: APK Accords SUPPER
+name: APK SupperAccord
 
 on:
   push:
@@ -25,25 +25,41 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
-      - name: Compiler l'APK
-        run: gradle -p accords_supper/android assembleDebug --no-daemon
+      - name: Préparer la clé de signature
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SIGNING_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/supperaccord.jks"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/supperaccord.jks" >> "$GITHUB_ENV"
+            echo "SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
+            echo "Signature : clé SupperAccord"
+          else
+            echo "::warning::Secrets SIGNING_KEYSTORE_B64 / SIGNING_PASSWORD absents : APK signé avec une clé de debug temporaire."
+          fi
 
-      - name: Renommer
-        run: cp accords_supper/android/app/build/outputs/apk/debug/app-debug.apk AccordsSUPPER.apk
+      - name: Compiler l'APK
+        run: gradle -p accords_supper/android assembleRelease --no-daemon
+
+      - name: Renommer et vérifier la signature
+        run: |
+          cp accords_supper/android/app/build/outputs/apk/release/app-release.apk SupperAccord.apk
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs SupperAccord.apk | grep -E 'DN|SHA-256'
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AccordsSUPPER-apk
-          path: AccordsSUPPER.apk
+          name: SupperAccord-apk
+          path: SupperAccord.apk
 
-      - name: Publier dans la release « accords-apk »
+      - name: Publier dans la release « supperaccord »
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: accords-apk
-          name: Application Accords SUPPER
+          tag_name: supperaccord
+          name: SupperAccord
           prerelease: true
-          files: AccordsSUPPER.apk
+          files: SupperAccord.apk
           body: |
-            Télécharge AccordsSUPPER.apk depuis ton téléphone puis installe-le
+            Télécharge SupperAccord.apk depuis ton téléphone puis installe-le
             (autorise l'installation d'applications inconnues si Android le demande).
             Compilé depuis le commit ${{ github.sha }}.

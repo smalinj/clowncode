@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="Accords SUPPER"
+        android:label="SupperAccord"
         android:icon="@android:drawable/stat_sys_download_done"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <activity
