@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """
-Télécharge les accords et documents des onglets « Groupe Thales » et « LAS »
-de la page https://syndicatsupper.fr/dossiers-thematiques/accords-groupe/
+Liste et télécharge les accords des rubriques « Groupe Thales » et « LAS »
+du site syndicatsupper.fr.
 
-- Liens directs (PDF, DOC, wp-content/uploads...) : téléchargés tels quels.
-- Liens Légifrance : la page Légifrance est ouverte, le lien de
-  téléchargement (PDF) y est cherché puis téléchargé. À défaut, la page
-  est sauvegardée en HTML pour ne rien perdre.
-- Les fichiers déjà présents ne sont pas retéléchargés : on peut relancer
-  le script à tout moment pour récupérer uniquement les nouveautés.
+Les boutons « Groupe Thales » et « LAS » du site mènent à deux pages :
+  - https://syndicatsupper.fr/dossiers-thematiques/accords-groupe/
+  - https://syndicatsupper.fr/dossiers-thematiques/accords-las/
+
+Chaque accord y renvoie vers :
+  - Légifrance (legifrance.gouv.fr/acco/id/ACCOTEXT...) : le site est protégé
+    par Cloudflare, donc un téléchargement automatique simple est refusé (403).
+    Ces liens sont listés dans le rapport.
+  - l'intranet Thales (intranet.peopleonline.corp.thales) : accessible seulement
+    depuis un PC ou un smartphone Thales. Le script essaie de télécharger ; hors
+    du réseau Thales, il note l'échec dans le rapport.
 
 Dépendances : pip install requests beautifulsoup4
-Usage       : python telecharger_accords.py [-o DOSSIER] [--liste] [--onglet NOM ...]
+Usage       : python telecharger_accords.py [-o DOSSIER] [--liste]
 """
 import argparse
 import csv
@@ -25,26 +30,14 @@ from urllib.parse import urljoin, urlparse, unquote
 import requests
 from bs4 import BeautifulSoup
 
-PAGE = "https://syndicatsupper.fr/dossiers-thematiques/accords-groupe/"
-ONGLETS_DEFAUT = ["Groupe Thales", "LAS"]
-EXT_FICHIERS = (".pdf", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".zip", ".ppt", ".pptx", ".rtf")
+PAGES = {
+    "Groupe Thales": "https://syndicatsupper.fr/dossiers-thematiques/accords-groupe/",
+    "LAS": "https://syndicatsupper.fr/dossiers-thematiques/accords-las/",
+}
 UA = ("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
-PAUSE = 1.0  # secondes entre deux requêtes, pour ménager les serveurs
-
-
-# ----------------------------------------------------------------- utilitaires
-def norm(txt):
-    """minuscules, sans accents, espaces compactés"""
-    txt = unicodedata.normalize("NFKD", txt or "")
-    txt = "".join(c for c in txt if not unicodedata.combining(c))
-    return re.sub(r"\s+", " ", txt).strip().lower()
-
-
-def correspond(titre, onglet):
-    """'LAS' doit être un mot entier (pour ne pas matcher 'classes')."""
-    t, o = norm(titre), norm(onglet)
-    return re.search(r"(?<![a-z0-9])" + re.escape(o) + r"(?![a-z0-9])", t) is not None
+PAUSE = 1.0
+RE_ACCO = re.compile(r"legifrance\.gouv\.fr/acco/id/(ACCOTEXT\d+)", re.I)
 
 
 def nom_fichier(txt, maxi=150):
@@ -52,133 +45,55 @@ def nom_fichier(txt, maxi=150):
     txt = "".join(c for c in txt if not unicodedata.combining(c))
     txt = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", txt)
     txt = re.sub(r"\s+", " ", txt).strip(" .")
-    return (txt[:maxi].rstrip(" .")) or "document"
+    return txt[:maxi].rstrip(" .") or "document"
 
 
-def est_legifrance(url):
-    return "legifrance.gouv.fr" in urlparse(url).netloc
-
-
-def est_fichier_direct(url):
+def type_lien(url):
+    """'legifrance', 'intranet' ou None (lien sans accord à télécharger)."""
+    if RE_ACCO.search(url):
+        return "legifrance"
     p = urlparse(url)
-    chemin = unquote(p.path).lower()
-    return chemin.endswith(EXT_FICHIERS) or "/wp-content/uploads/" in chemin
+    if p.netloc.endswith("peopleonline.corp.thales") and (
+            p.path.startswith("/download") or p.path.lower().endswith(".pdf")):
+        return "intranet"
+    if p.path.lower().endswith((".pdf", ".doc", ".docx")):
+        return "fichier"
+    return None
+
+
+def extraire_accords(html, base):
+    """[(titre, url, type)] sans doublons, dans l'ordre de la page."""
+    soup = BeautifulSoup(html, "html.parser")
+    zone = soup.select_one('[data-elementor-type="wp-page"]') or soup
+    vus, out = set(), []
+    for a in zone.find_all("a", href=True):
+        url = urljoin(base, a["href"].strip())
+        genre = type_lien(url)
+        if not genre:
+            continue
+        m = RE_ACCO.search(url)
+        cle = m.group(1) if m else url  # même accord Légifrance = même ID
+        if cle in vus:
+            continue
+        vus.add(cle)
+        if m:  # URL Légifrance propre, sans les paramètres de recherche
+            url = f"https://www.legifrance.gouv.fr/acco/id/{m.group(1)}"
+        titre = a.get_text(" ", strip=True) or os.path.basename(unquote(urlparse(url).path))
+        out.append((titre, url, genre))
+    return out
 
 
 def ext_depuis_reponse(resp, url):
     cd = resp.headers.get("Content-Disposition", "")
     m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", cd, re.I)
-    if m:
-        e = os.path.splitext(unquote(m.group(1)))[1]
-        if e:
-            return e.lower()
+    if m and os.path.splitext(unquote(m.group(1)))[1]:
+        return os.path.splitext(unquote(m.group(1)))[1].lower()
     ct = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
-    table = {
-        "application/pdf": ".pdf",
-        "application/msword": ".doc",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-        "application/vnd.oasis.opendocument.text": ".odt",
-        "application/zip": ".zip",
-        "text/html": ".html",
-    }
-    if ct in table:
-        return table[ct]
-    e = os.path.splitext(unquote(urlparse(url).path))[1].lower()
-    return e if e in EXT_FICHIERS else ".bin"
+    return {"application/pdf": ".pdf", "application/msword": ".doc",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+            }.get(ct) or os.path.splitext(urlparse(url).path)[1].lower() or ".bin"
 
 
-# ------------------------------------------------- repérage des onglets
-def _contenu_par_lien(soup, titre_el):
-    """Panneau associé à un titre d'onglet (aria-controls, href=#id, data-tab)."""
-    el = titre_el
-    for _ in range(3):  # le titre peut être un <span> dans le vrai bouton
-        if el is None:
-            break
-        cible = el.get("aria-controls") or el.get("data-target") or el.get("data-bs-target")
-        if not cible and (el.get("href") or "").startswith("#"):
-            cible = el["href"]
-        if cible:
-            panneau = soup.find(id=cible.lstrip("#"))
-            if panneau:
-                return panneau
-        tab = el.get("data-tab")
-        if tab:  # Elementor (ancien widget Onglets / Accordéon)
-            conteneur = el.find_parent(class_=re.compile(r"elementor-(tabs|accordion|toggle)"))
-            zone = conteneur or soup
-            panneau = zone.find(class_=re.compile(r"elementor-tab-content"), attrs={"data-tab": tab})
-            if panneau:
-                return panneau
-        el = el.parent
-    return None
-
-
-def _contenu_par_titre(titre_el):
-    """Repli : tout ce qui suit un titre jusqu'au prochain titre de même niveau."""
-    if titre_el.name == "summary":
-        return titre_el.parent  # <details>
-    niveau = titre_el.name
-    morceaux = []
-    for sib in titre_el.find_all_next():
-        if sib.name == niveau or (sib.name in ("h1", "h2", "h3", "h4") and sib.name <= niveau):
-            break
-        if sib.name == "a":
-            morceaux.append(sib)
-    return morceaux
-
-
-def trouver_onglets(soup, noms):
-    """Renvoie {nom_onglet: [balises <a>]}"""
-    candidats = soup.select(
-        "[role=tab], .elementor-tab-title, .e-n-tab-title, .elementor-accordion-title, "
-        ".elementor-toggle-title, .e-n-accordion-item-title, summary, "
-        ".nav-tabs a, .tabs a, .vc_tta-tab a, .et_pb_tab_title a, .su-tabs-nav span, "
-        "h1, h2, h3, h4, button"
-    )
-    resultat = {}
-    for nom in noms:
-        liens = None
-        for c in candidats:
-            titre = c.get_text(" ", strip=True)
-            if not titre or len(titre) > 80 or not correspond(titre, nom):
-                continue
-            panneau = _contenu_par_lien(soup, c)
-            if panneau is not None:
-                liens = panneau.find_all("a", href=True)
-            elif c.name in ("h1", "h2", "h3", "h4", "summary"):
-                p = _contenu_par_titre(c)
-                liens = p.find_all("a", href=True) if hasattr(p, "find_all") else p
-            if liens:
-                break
-        resultat[nom] = liens or []
-    return resultat
-
-
-# ------------------------------------------------------------- Légifrance
-def lien_pdf_legifrance(html, base):
-    soup = BeautifulSoup(html, "html.parser")
-    meilleurs = []
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        txt = norm(a.get_text(" ", strip=True) + " " + (a.get("title") or ""))
-        u = urljoin(base, href)
-        score = 0
-        if "/download/" in href:
-            score += 3
-        if href.lower().split("?")[0].endswith(".pdf"):
-            score += 3
-        if "pdf" in txt:
-            score += 2
-        if "telecharger" in txt or "download" in txt:
-            score += 2
-        if "accord" in txt or "texte" in txt:
-            score += 1
-        if score >= 3:
-            meilleurs.append((score, u))
-    meilleurs.sort(key=lambda x: -x[0])
-    return meilleurs[0][1] if meilleurs else None
-
-
-# ------------------------------------------------------------ téléchargement
 class Telechargeur:
     def __init__(self, dossier):
         self.dossier = dossier
@@ -188,151 +103,74 @@ class Telechargeur:
 
     def get(self, url, **kw):
         time.sleep(PAUSE)
-        r = self.s.get(url, timeout=60, allow_redirects=True, **kw)
-        r.raise_for_status()
-        return r
+        return self.s.get(url, timeout=60, allow_redirects=True, **kw)
 
-    def _deja_la(self, sous_dossier, base):
-        if not os.path.isdir(sous_dossier):
-            return None
-        for f in os.listdir(sous_dossier):
-            if os.path.splitext(f)[0] == base and os.path.getsize(os.path.join(sous_dossier, f)) > 0:
-                return f
-        return None
-
-    def _ecrire(self, resp, chemin_sans_ext, url):
-        chemin = chemin_sans_ext + ext_depuis_reponse(resp, url)
-        tmp = chemin + ".part"
-        with open(tmp, "wb") as fh:
-            for bloc in resp.iter_content(65536):
-                fh.write(bloc)
-        os.replace(tmp, chemin)
-        return chemin
-
-    def traiter(self, onglet, titre, url, numero):
-        sous = os.path.join(self.dossier, nom_fichier(onglet))
+    def traiter(self, rubrique, num, titre, url, genre):
+        sous = os.path.join(self.dossier, nom_fichier(rubrique))
         os.makedirs(sous, exist_ok=True)
-        base = nom_fichier(f"{numero:03d} - {titre}")
-        existant = self._deja_la(sous, base)
-        if existant:
-            self._noter(onglet, titre, url, "déjà présent", existant)
-            return
-        cible = os.path.join(sous, base)
+        base = nom_fichier(f"{num:03d} - {titre}")
+        for f in os.listdir(sous):
+            if os.path.splitext(f)[0] == base:
+                return self.noter(rubrique, titre, url, genre, "déjà présent", f)
         try:
-            if est_legifrance(url):
-                self._legifrance(onglet, titre, url, cible)
-            else:
-                r = self.get(url, stream=True)
-                ct = r.headers.get("Content-Type", "")
-                if "text/html" in ct and not est_fichier_direct(url):
-                    # page web quelconque : on cherche un PDF dedans, sinon on garde la page
-                    html = r.text
-                    pdf = lien_pdf_legifrance(html, r.url)
-                    if pdf:
-                        r2 = self.get(pdf, stream=True)
-                        if "text/html" not in r2.headers.get("Content-Type", ""):
-                            f = self._ecrire(r2, cible, pdf)
-                            self._noter(onglet, titre, url, "OK (PDF trouvé dans la page)", f)
-                            return
-                    with open(cible + ".html", "w", encoding="utf-8") as fh:
-                        fh.write(html)
-                    self._noter(onglet, titre, url, "page HTML sauvegardée", cible + ".html")
-                else:
-                    f = self._ecrire(r, cible, url)
-                    self._noter(onglet, titre, url, "OK", f)
+            r = self.get(url, stream=True)
         except requests.RequestException as e:
-            self._noter(onglet, titre, url, f"ERREUR : {e}", "")
+            msg = "intranet Thales injoignable (hors réseau Thales ?)" if genre == "intranet" else str(e)
+            return self.noter(rubrique, titre, url, genre, "ÉCHEC : " + msg, "")
+        ct = r.headers.get("Content-Type", "")
+        if r.status_code != 200 or "text/html" in ct:
+            if genre == "legifrance":
+                msg = "Légifrance bloque les téléchargements automatiques (Cloudflare)"
+            elif genre == "intranet":
+                msg = "intranet Thales : accès refusé ou connexion requise"
+            else:
+                msg = f"HTTP {r.status_code}, pas un fichier"
+            return self.noter(rubrique, titre, url, genre, "ÉCHEC : " + msg, "")
+        chemin = os.path.join(sous, base + ext_depuis_reponse(r, url))
+        with open(chemin + ".part", "wb") as fh:
+            for bloc in r.iter_content(65536):
+                fh.write(bloc)
+        os.replace(chemin + ".part", chemin)
+        self.noter(rubrique, titre, url, genre, "OK", os.path.basename(chemin))
 
-    def _legifrance(self, onglet, titre, url, cible):
-        r = self.get(url)
-        if "text/html" not in r.headers.get("Content-Type", ""):
-            f = self._ecrire(r, cible, url)
-            self._noter(onglet, titre, url, "OK (Légifrance direct)", f)
-            return
-        pdf = lien_pdf_legifrance(r.text, r.url)
-        if pdf:
-            r2 = self.get(pdf, stream=True, headers={"Referer": r.url})
-            if "text/html" not in r2.headers.get("Content-Type", ""):
-                f = self._ecrire(r2, cible, pdf)
-                self._noter(onglet, titre, url, "OK (PDF Légifrance)", f)
-                return
-        # pas de PDF : on garde la page (le texte de l'accord y est en général)
-        with open(cible + ".html", "w", encoding="utf-8") as fh:
-            fh.write(r.text)
-        self._noter(onglet, titre, url, "Légifrance : pas de PDF, page HTML sauvegardée", cible + ".html")
-
-    def _noter(self, onglet, titre, url, statut, fichier):
+    def noter(self, rubrique, titre, url, genre, statut, fichier):
         print(f"  [{statut}] {titre}")
-        self.rapport.append({"onglet": onglet, "titre": titre, "url": url,
-                             "statut": statut, "fichier": fichier})
+        self.rapport.append(dict(rubrique=rubrique, titre=titre, source=genre,
+                                 url=url, statut=statut, fichier=fichier))
 
     def ecrire_rapport(self):
         chemin = os.path.join(self.dossier, "rapport.csv")
         with open(chemin, "w", newline="", encoding="utf-8-sig") as fh:
-            w = csv.DictWriter(fh, fieldnames=["onglet", "titre", "url", "statut", "fichier"], delimiter=";")
+            w = csv.DictWriter(fh, fieldnames=["rubrique", "titre", "source", "url", "statut", "fichier"],
+                               delimiter=";")
             w.writeheader()
             w.writerows(self.rapport)
         return chemin
 
 
-# ---------------------------------------------------------------------- main
-def liens_utiles(balises, base):
-    vus, out = set(), []
-    for a in balises:
-        href = (a.get("href") or "").strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
-            continue
-        url = urljoin(base, href)
-        if url in vus:
-            continue
-        # on garde fichiers, Légifrance et liens externes ; on ignore la navigation interne du site
-        hote = urlparse(url).netloc
-        if "syndicatsupper.fr" in hote and not est_fichier_direct(url):
-            continue
-        vus.add(url)
-        titre = a.get_text(" ", strip=True) or a.get("title") or os.path.basename(unquote(urlparse(url).path))
-        out.append((titre, url))
-    return out
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-o", "--dossier", default="Accords_SUPPER", help="dossier de destination")
-    ap.add_argument("--onglet", action="append", help="onglet à traiter (répétable). Défaut : Groupe Thales, LAS")
-    ap.add_argument("--liste", action="store_true", help="liste les liens trouvés sans rien télécharger")
-    ap.add_argument("--html", help="utiliser un fichier HTML local de la page au lieu de la télécharger")
+    ap.add_argument("-o", "--dossier", default="Accords_SUPPER")
+    ap.add_argument("--liste", action="store_true", help="liste les accords sans télécharger")
     args = ap.parse_args()
-    noms = args.onglet or ONGLETS_DEFAUT
 
     dl = Telechargeur(args.dossier)
-    if args.html:
-        with open(args.html, encoding="utf-8") as fh:
-            html = fh.read()
-    else:
-        print(f"Lecture de {PAGE}")
-        html = dl.get(PAGE).text
-    soup = BeautifulSoup(html, "html.parser")
-    onglets = trouver_onglets(soup, noms)
-
     total = 0
-    for nom, balises in onglets.items():
-        liens = liens_utiles(balises, PAGE)
-        print(f"\n== {nom} : {len(liens)} lien(s)")
-        if not liens:
-            print("   Aucun lien trouvé pour cet onglet : vérifie son nom exact avec --onglet.")
-        for i, (titre, url) in enumerate(liens, 1):
+    for rubrique, page in PAGES.items():
+        r = dl.get(page)
+        r.raise_for_status()
+        accords = extraire_accords(r.text, page)
+        print(f"\n== {rubrique} : {len(accords)} accord(s)  ({page})")
+        for i, (titre, url, genre) in enumerate(accords, 1):
             if args.liste:
-                genre = "Légifrance" if est_legifrance(url) else ("fichier" if est_fichier_direct(url) else "autre")
                 print(f"  {i:3d}. [{genre}] {titre}\n       {url}")
             else:
-                dl.traiter(nom, titre, url, i)
-        total += len(liens)
-
-    if not args.liste and total:
+                dl.traiter(rubrique, i, titre, url, genre)
+        total += len(accords)
+    if not args.liste:
         os.makedirs(args.dossier, exist_ok=True)
-        print(f"\nTerminé. Rapport : {dl.ecrire_rapport()}")
-    if total == 0:
-        sys.exit(1)
+        print(f"\nRapport : {dl.ecrire_rapport()}")
+    sys.exit(0 if total else 1)
 
 
 if __name__ == "__main__":

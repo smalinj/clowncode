@@ -3,9 +3,9 @@
 Ce script récupère tous les documents des onglets **Groupe Thales** et **LAS** de
 https://syndicatsupper.fr/dossiers-thematiques/accords-groupe/ :
 
-- les liens directs (PDF, Word…) sont téléchargés tels quels ;
-- les liens Légifrance : le script ouvre la page Légifrance et télécharge le PDF.
-  S'il n'y en a pas, il enregistre la page en HTML.
+- « Groupe Thales » et « LAS » sont deux pages du site (`/accords-groupe/` et `/accords-las/`) ;
+- les liens vers l'intranet Thales ne se téléchargent que depuis le réseau Thales (PC ou smartphone Thales) ;
+- les liens Légifrance sont protégés par Cloudflare : pour l'instant, le script les liste sans pouvoir les télécharger.
 - un `rapport.csv` liste chaque document avec son résultat (OK, déjà présent, erreur).
 - si tu relances le script, il ne télécharge que ce qui manque.
 
@@ -40,5 +40,3 @@ python telecharger_accords.py
 |---|---|
 | `--liste` | affiche les liens trouvés, sans rien télécharger (à faire en premier) |
 | `-o DOSSIER` | dossier de destination (par défaut `Accords_SUPPER`) |
-| `--onglet "Nom"` | traite un autre onglet. Option répétable ; remplace les onglets par défaut |
-| `--html page.html` | utilise une copie locale de la page |
