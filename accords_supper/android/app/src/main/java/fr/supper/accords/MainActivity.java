@@ -6,6 +6,7 @@ import android.content.ContentValues;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -96,6 +97,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("accords", MODE_PRIVATE);
 
@@ -503,6 +509,19 @@ public class MainActivity extends Activity {
     }
 
     private void ecrire(String chemin, String nom, String mime, byte[] data) throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) { // Android 7 à 9 : écriture directe
+            java.io.File dir = new java.io.File(Environment.getExternalStorageDirectory(), chemin);
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("dossier impossible à créer (autorisation stockage ?)");
+            java.io.File f = new java.io.File(dir, nom);
+            for (int n = 1; f.exists(); n++) {
+                int p = nom.lastIndexOf('.');
+                f = new java.io.File(dir, p > 0 ? nom.substring(0, p) + " (" + n + ")" + nom.substring(p) : nom + " (" + n + ")");
+            }
+            try (OutputStream out = new java.io.FileOutputStream(f)) {
+                out.write(data);
+            }
+            return;
+        }
         ContentResolver cr = getContentResolver();
         ContentValues v = new ContentValues();
         v.put(MediaStore.Downloads.DISPLAY_NAME, nom);
